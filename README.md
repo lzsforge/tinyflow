@@ -216,6 +216,69 @@ tinyflow -c A的IP -k 密钥 --proxy socks5://127.0.0.1:1080 -m bidir -t 30
 - A 看到的来源 IP 是**代理节点的出口 IP**。如果 A 开了 `-a` 白名单，要把节点 IP 加进去。
 - 服务端 (服务器 A) 也需要升级到 1.1.0 或更高。旧版服务端不认识代理模式下客户端发出的 4 字节前导，会报"协议错误"。直连模式新旧版本可以混用。
 
+### 完整示例：A 指定 IP 和端口，B 经 SOCKS5 测试
+
+假设服务器 A 的公网 IP 是 `203.0.113.10`，监听端口 `9000`；代理节点出口 IP 是 `198.51.100.20`；服务器 B 本机的 Xray / sing-box 在 `127.0.0.1:1080` 开了 SOCKS5。
+
+**1. 两台机器准备同一个密钥**
+
+```sh
+head -c 24 /dev/urandom | base64 > /root/tinyflow.key
+chmod 600 /root/tinyflow.key
+cat /root/tinyflow.key    # 把内容复制到另一台机器的同名文件里
+```
+
+**2. 服务器 A：指定 IP 和端口监听**
+
+```sh
+tinyflow -s -B 203.0.113.10 -p 9000 -K /root/tinyflow.key
+
+# 推荐: 只允许代理节点连接 (经代理时 A 看到的来源是节点出口 IP)
+tinyflow -s -B 203.0.113.10 -p 9000 -K /root/tinyflow.key -a 198.51.100.20
+```
+
+不加 `-B` 时监听本机所有 IPv4/IPv6 地址。防火墙/安全组要放行 TCP 9000，例如 `ufw allow 9000/tcp`。
+
+**3. 服务器 B：经 SOCKS5 连接 A**
+
+```sh
+# 先确认代理可用, 应返回节点 IP
+curl -x socks5h://127.0.0.1:1080 https://ifconfig.me
+
+# 全双工 10 秒 (默认)
+tinyflow -c 203.0.113.10 -p 9000 -K /root/tinyflow.key --proxy socks5://127.0.0.1:1080
+
+# 上传、下载同时测 30 秒
+tinyflow -c 203.0.113.10 -p 9000 -K /root/tinyflow.key --proxy socks5://127.0.0.1:1080 -m bidir -t 30
+
+# 只测上传, 4 条并发, 1 分钟
+tinyflow -c 203.0.113.10 -p 9000 -K /root/tinyflow.key --proxy socks5://127.0.0.1:1080 -m up -P 4 -t 1m
+
+# 只测下载, 限速 200 Mbit/s, 最多 1 GB
+tinyflow -c 203.0.113.10 -p 9000 -K /root/tinyflow.key --proxy socks5://127.0.0.1:1080 -m down -d 200M -n 1G -t 0
+
+# 静默模式, 只输出最终结果
+tinyflow -c 203.0.113.10 -p 9000 -K /root/tinyflow.key --proxy socks5://127.0.0.1:1080 -m bidir -t 30 -q
+
+# SOCKS5 有用户名密码时 (密码中的 @ : 写成 %40 %3A)
+tinyflow -c 203.0.113.10 -p 9000 -K /root/tinyflow.key --proxy 'socks5://用户名:密码@127.0.0.1:1080'
+```
+
+**4. 对比：不走代理直连**
+
+```sh
+tinyflow -c 203.0.113.10 -p 9000 -K /root/tinyflow.key -m bidir -t 30
+```
+
+与经代理的结果对比，就能看出代理链路损失了多少速度。如果 A 开了 `-a 198.51.100.20`，直连会被拒绝，需要再加一个 `-a B的IP`。
+
+| 报错 | 原因 |
+|---|---|
+| `连接代理 127.0.0.1 失败: Connection refused` | B 上的 Xray / sing-box 没运行，或 SOCKS5 端口写错 |
+| `握手失败: 连接被关闭` | 节点连不上 A 的 9000 端口，或 A 的白名单里没有节点 IP |
+| `服务端拒绝: 认证失败` | 两边密钥不一致 |
+| `握手 ... 超时` | 链路太慢，加 `--connect-timeout 30` |
+
 ### 在已有的 Xray 配置里加 SOCKS5 → VLESS 转发
 
 这台机器 (服务器 B) 上的 Xray 无论原来做什么用，都可以再加一个 SOCKS5 入站、一个 VLESS 出站和一条路由规则。尖括号里的值从 `vless://` 分享链接里取 (对应关系见本节最后)。
